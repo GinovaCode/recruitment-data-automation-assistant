@@ -1,0 +1,13 @@
+{
+  "name": "recruit-ai-demo",
+  "version": "1.0.0",
+  "description": "招聘数据自动化 AI Demo - 面试作业",
+  "main": "server/server.js",
+  "scripts": {
+    "start": "node server/server.js"
+  },
+  "engines": { "node": ">=18" },
+  "dependencies": {
+    "express": "^4.19.2"
+  }
+}

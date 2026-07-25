@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>招聘数据自动化助手 · AI Demo</title>
+<link rel="stylesheet" href="style.css" />
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.4/chart.umd.min.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">招</span>
+      <div>
+        <h1>招聘数据自动化助手</h1>
+        <p class="subtitle">替代手工录入 · AI结构化抽取 · 实时看板</p>
+      </div>
+    </div>
+    <nav class="tabs">
+      <button class="tab-btn active" data-tab="ingest">数据录入</button>
+      <button class="tab-btn" data-tab="dashboard">招聘看板</button>
+    </nav>
+  </header>
+
+  <main>
+    <section id="ingest" class="tab-panel active">
+      <div class="panel-grid">
+        <div class="card">
+          <h2>1. 粘贴原始文本</h2>
+          <p class="hint">模拟企业微信群聊记录 / 腾讯文档内容。生产环境中这一步由企业微信消息回调 / 腾讯文档开放平台 API 自动触发，无需人工粘贴。</p>
+          <div class="source-select">
+            <label><input type="radio" name="channel" value="企业微信群" checked /> 企业微信群聊记录</label>
+            <label><input type="radio" name="channel" value="腾讯文档" /> 腾讯文档内容</label>
+          </div>
+          <textarea id="raw-text" rows="10" placeholder="例如：
+张三 前端岗 简历筛选通过，约了周四上午10点初面，李HR负责
+王五那边复试反馈不错，技术总监觉得可以进终面
+刘芳 产品经理 岗位，候选人临时反悔放弃了"></textarea>
+          <div class="actions">
+            <button id="btn-sample" class="btn-ghost">填充示例文本</button>
+            <button id="btn-extract" class="btn-primary">AI 提取结构化数据</button>
+          </div>
+          <div id="extract-status" class="status"></div>
+        </div>
+
+        <div class="card">
+          <h2>2. 确认并保存</h2>
+          <p class="hint">AI 抽取结果会显示在这里，确认无误后保存进招聘数据库。</p>
+          <div id="extract-results" class="results-list">
+            <div class="empty-state">还没有抽取结果，先在左侧粘贴文本试试</div>
+          </div>
+          <div class="actions">
+            <button id="btn-save" class="btn-primary" disabled>保存到数据库</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="dashboard" class="tab-panel">
+      <div class="dash-stats" id="dash-stats"></div>
+      <div class="panel-grid">
+        <div class="card">
+          <h2>招聘漏斗</h2>
+          <canvas id="funnel-chart" height="220"></canvas>
+        </div>
+        <div class="card">
+          <h2>各岗位候选人分布</h2>
+          <canvas id="position-chart" height="220"></canvas>
+        </div>
+      </div>
+      <div class="card">
+        <div class="table-header">
+          <h2>候选人明细</h2>
+          <button id="btn-refresh" class="btn-ghost">刷新</button>
+        </div>
+        <table id="records-table">
+          <thead>
+            <tr>
+              <th>候选人</th><th>岗位</th><th>阶段</th><th>负责人</th><th>下一步</th><th>来源</th><th>更新时间</th><th></th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
