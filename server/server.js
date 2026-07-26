@@ -63,6 +63,73 @@ function saveResumes(resumes) {
   fs.writeFileSync(RESUME_DB_PATH, JSON.stringify(resumes, null, 2), 'utf-8');
 }
 
+// ==== 限流：防止 HR 测试时把自己的 DeepSeek 额度消耗过快 ====
+// 这是一个单实例 demo，内存里维护计数即可，不需要引入 Redis 之类的依赖。
+// 重启服务会清空计数（demo 场景可以接受）。
+const RATE_LIMIT = {
+  perIpWindowMs: 10 * 60 * 1000, // 滑动窗口：10 分钟
+  perIpMaxCalls: 5,              // 同一 IP 在窗口内最多调用 5 次 AI 接口（extract + resume/extract 共享额度）
+  globalDailyMaxCalls: 60,       // 所有人加起来，一天最多 60 次 AI 调用，防止被无限刷
+  maxExtractChars: 4000,         // 群聊/文档文本抽取：单次最多喂给模型这么多字，超出部分截断
+};
+
+const ipCallLog = new Map(); // ip -> [timestamp, ...]（只保留窗口内的）
+let globalDailyCount = 0;
+let globalDailyResetAt = nextMidnight();
+
+function nextMidnight() {
+  const d = new Date();
+  d.setHours(24, 0, 0, 0);
+  return d.getTime();
+}
+
+function getClientIp(req) {
+  const forwarded = req.headers['x-forwarded-for'];
+  if (forwarded) return forwarded.split(',')[0].trim();
+  return req.socket.remoteAddress || 'unknown';
+}
+
+// 检查是否超限；没超限的话顺带把这次调用计入次数
+function checkAiRateLimit(ip) {
+  const now = Date.now();
+
+  if (now >= globalDailyResetAt) {
+    globalDailyCount = 0;
+    globalDailyResetAt = nextMidnight();
+  }
+  if (globalDailyCount >= RATE_LIMIT.globalDailyMaxCalls) {
+    return {
+      ok: false,
+      message: `今天的 AI 测试额度已经用完了（全部访客共 ${RATE_LIMIT.globalDailyMaxCalls} 次/天），麻烦明天再试，或联系我加量～`,
+    };
+  }
+
+  const windowStart = now - RATE_LIMIT.perIpWindowMs;
+  const recent = (ipCallLog.get(ip) || []).filter((t) => t > windowStart);
+  if (recent.length >= RATE_LIMIT.perIpMaxCalls) {
+    const waitMin = Math.ceil((recent[0] + RATE_LIMIT.perIpWindowMs - now) / 60000);
+    return {
+      ok: false,
+      message: `测试有点频繁啦，请等约 ${waitMin} 分钟后再试（每 ${RATE_LIMIT.perIpWindowMs / 60000} 分钟最多调用 ${RATE_LIMIT.perIpMaxCalls} 次 AI 接口）。`,
+    };
+  }
+
+  recent.push(now);
+  ipCallLog.set(ip, recent);
+  globalDailyCount += 1;
+  return { ok: true };
+}
+
+// 挂在 AI 调用接口前面的中间件（只限流会真正花钱的接口，/api/records 等纯读写接口不受影响）
+function aiRateLimitMiddleware(req, res, next) {
+  const ip = getClientIp(req);
+  const result = checkAiRateLimit(ip);
+  if (!result.ok) {
+    return res.status(429).json({ error: result.message });
+  }
+  next();
+}
+
 const VALID_STAGES = ['简历筛选', '初面', '复试', '终面', 'Offer', '入职', '已拒绝', '已放弃'];
 
 const EXTRACTION_SYSTEM_PROMPT = `你是一个招聘数据结构化助手。你会收到一段原始文本，来源是企业微信群聊记录或腾讯文档，
@@ -226,13 +293,17 @@ async function callResumeExtraction(resumeText) {
   };
 }
 
-app.post('/api/extract', async (req, res) => {
+app.post('/api/extract', aiRateLimitMiddleware, async (req, res) => {
   const { text, channel } = req.body;
   if (!text || !text.trim()) {
     return res.status(400).json({ error: '请提供要抽取的文本' });
   }
   try {
-    const extracted = await callClaude(text);
+    // 单次抽取的文本长度做个上限，避免有人粘贴超长聊天记录导致一次调用消耗过多 token
+    const truncatedText = text.length > RATE_LIMIT.maxExtractChars
+      ? text.slice(0, RATE_LIMIT.maxExtractChars)
+      : text;
+    const extracted = await callClaude(truncatedText);
     const now = new Date().toISOString();
     const withMeta = extracted.map((item, idx) => ({
       id: `${Date.now()}-${idx}`,
@@ -271,7 +342,7 @@ app.delete('/api/records/:id', (req, res) => {
 
 // ---- 简历解析：上传 PDF -> 抽取文本 -> LLM 结构化 ----
 // 单个字段名 "resume"，一次只处理一份 PDF（demo 简化，够用；多份可以让前端循环调用）
-app.post('/api/resume/extract', (req, res) => {
+app.post('/api/resume/extract', aiRateLimitMiddleware, (req, res) => {
   upload.single('resume')(req, res, async (uploadErr) => {
     if (uploadErr) {
       return res.status(400).json({ error: uploadErr.message || '文件上传失败' });
