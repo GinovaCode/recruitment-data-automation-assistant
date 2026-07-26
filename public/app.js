@@ -1,11 +1,25 @@
 const STAGE_ORDER = ['简历筛选', '初面', '复试', '终面', 'Offer', '入职'];
 
-const SAMPLE_TEXT = `【招聘进展同步】
-张三，前端开发岗，简历screen通过，约了周四上午10点初面，负责人李HR
-王五 后端开发 那边刚复试完，技术总监反馈不错，可以推进到终面
-刘芳，产品经理岗位候选人，因为薪资谈不拢，候选人自己放弃了
-陈晨 数据分析岗 初面通过，本周安排复试，负责人赵HR
-小林（UI设计）已经发了offer，等对方回复中`;
+const SAMPLE_TEXT = `HR-李雯 09:14
+早，各位
+HR-李雯 09:15
+张三那个前端岗简历筛选过了，约了周四上午10点初面
+面试官-王工 09:16
+收到，我这边没问题
+HR-李雯 10:40
+王五（后端开发）刚复试完
+HR-李雯 10:41
+技术总监反馈不错，可以推进到终面
+面试官-赵工 10:42
+[强]
+HR-李雯 11:20
+刘芳 产品经理那个候选人，薪资没谈拢，她自己放弃了，辛苦了
+HR-李雯 15:02
+陈晨数据分析岗初面通过了，本周安排复试
+HR-李雯 15:03
+我这边来负责
+HR-李雯 16:48
+小林UI设计那个已经发offer了，等对方回复中`;
 
 let pendingExtracted = [];
 
@@ -17,6 +31,8 @@ document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.classList.add('active');
     document.getElementById(btn.dataset.tab).classList.add('active');
     if (btn.dataset.tab === 'dashboard') loadDashboard();
+    if (btn.dataset.tab === 'resume') loadResumeList();
+    if (btn.dataset.tab === 'ingest') loadImportList();
   });
 });
 
@@ -88,41 +104,55 @@ document.getElementById('btn-save').addEventListener('click', async () => {
       body: JSON.stringify({ records: pendingExtracted }),
     });
     if (!res.ok) throw new Error('保存失败');
-    statusEl.textContent = '已保存到数据库，可以去"招聘看板"查看';
+    statusEl.textContent = '已保存到数据库，下方“导入记录库”和“招聘看板”都能看到';
     statusEl.className = 'status ok';
     pendingExtracted = [];
     document.getElementById('btn-save').disabled = true;
     document.getElementById('extract-results').innerHTML = '<div class="empty-state">已保存，继续粘贴下一段文本吧</div>';
+    loadImportList();
   } catch (err) {
     statusEl.textContent = '错误：' + err.message;
     statusEl.className = 'status error';
   }
 });
 
-// ---- 看板 ----
+// ---- 招聘看板：统计 + 图表，数据来自"数据导入"的招聘记录库 + "简历解析"的简历库 ----
+// 注意：这里所有数字都是从数据库里现查现算的真实值，不预置/编造任何数据；
+// 数据库为空时就是 0，不会显示假的示例数字。
 let funnelChart, positionChart;
 
 async function loadDashboard() {
-  const res = await fetch('/api/records');
-  const data = await res.json();
-  const records = data.records || [];
-  renderStats(records);
-  renderFunnel(records);
-  renderPositionChart(records);
-  renderTable(records);
+  const [recordsRes, resumesRes] = await Promise.all([
+    fetch('/api/records'),
+    fetch('/api/resumes'),
+  ]);
+  const recordsData = await recordsRes.json();
+  const resumesData = await resumesRes.json();
+  const records = recordsData.records || [];
+  const resumes = resumesData.resumes || [];
+
+  renderStats(records, resumes);
+  // 图表渲染单独 try/catch：即便图表库因为某些原因没能正常加载，也不影响统计数字正常显示
+  try {
+    renderFunnel(records);
+    renderPositionChart(records);
+  } catch (err) {
+    console.error('图表渲染失败：', err);
+  }
 }
 
-function renderStats(records) {
+function renderStats(records, resumes) {
   const total = records.length;
   const inProgress = records.filter((r) => !['入职', '已拒绝', '已放弃'].includes(r.stage)).length;
   const hired = records.filter((r) => r.stage === '入职').length;
   const offer = records.filter((r) => r.stage === 'Offer').length;
 
   document.getElementById('dash-stats').innerHTML = `
-    <div class="stat-box"><div class="val">${total}</div><div class="label">累计候选人</div></div>
+    <div class="stat-box"><div class="val">${total}</div><div class="label">累计候选人（数据导入）</div></div>
     <div class="stat-box"><div class="val">${inProgress}</div><div class="label">进行中</div></div>
     <div class="stat-box"><div class="val">${offer}</div><div class="label">Offer阶段</div></div>
     <div class="stat-box"><div class="val">${hired}</div><div class="label">已入职</div></div>
+    <div class="stat-box"><div class="val">${resumes.length}</div><div class="label">简历库（简历解析）</div></div>
   `;
 }
 
@@ -161,30 +191,40 @@ function renderPositionChart(records) {
   });
 }
 
-function renderTable(records) {
+// ---- 数据导入 Tab 下方的"导入记录库" ----
+async function loadImportList() {
+  const res = await fetch('/api/records');
+  const data = await res.json();
+  const records = data.records || [];
   const tbody = document.querySelector('#records-table tbody');
-  tbody.innerHTML = records.map((r) => `
-    <tr>
-      <td>${escapeHtml(r.candidate_name)}</td>
-      <td>${escapeHtml(r.position)}</td>
-      <td><span class="stage-badge stage-${r.stage}">${r.stage}</span></td>
-      <td>${escapeHtml(r.interviewer || '-')}</td>
-      <td>${escapeHtml(r.next_action || '-')}</td>
-      <td>${escapeHtml(r.channel)}</td>
-      <td>${formatTime(r.update_time)}</td>
-      <td><button class="del-btn" data-id="${r.id}">删除</button></td>
-    </tr>
-  `).join('');
+
+  if (records.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="8" class="empty-state">还没有导入过数据，先在上方粘贴文本并保存试试</td></tr>`;
+  } else {
+    tbody.innerHTML = records.map((r) => `
+      <tr>
+        <td>${escapeHtml(r.candidate_name)}</td>
+        <td>${escapeHtml(r.position)}</td>
+        <td><span class="stage-badge stage-${r.stage}">${r.stage}</span></td>
+        <td>${escapeHtml(r.interviewer || '-')}</td>
+        <td>${escapeHtml(r.next_action || '-')}</td>
+        <td>${escapeHtml(r.channel)}</td>
+        <td>${formatTime(r.update_time)}</td>
+        <td><button class="del-btn" data-id="${r.id}">删除</button></td>
+      </tr>
+    `).join('');
+  }
 
   tbody.querySelectorAll('.del-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
       await fetch(`/api/records/${btn.dataset.id}`, { method: 'DELETE' });
-      loadDashboard();
+      loadImportList();
     });
   });
 }
 
-document.getElementById('btn-refresh').addEventListener('click', loadDashboard);
+document.getElementById('btn-import-refresh').addEventListener('click', loadImportList);
+document.getElementById('btn-resume-refresh').addEventListener('click', loadResumeList);
 
 function formatTime(iso) {
   if (!iso) return '-';
@@ -195,3 +235,173 @@ function formatTime(iso) {
 function escapeHtml(str) {
   return String(str).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
+
+// ---- 简历解析 ----
+let selectedResumeFile = null;
+let pendingResume = null;
+
+const resumeDropEl = document.getElementById('resume-drop');
+const resumeFileInput = document.getElementById('resume-file');
+const resumeFilenameEl = document.getElementById('resume-filename');
+const btnResumeExtract = document.getElementById('btn-resume-extract');
+const resumeStatusEl = document.getElementById('resume-status');
+const resumeResultEl = document.getElementById('resume-result');
+const btnResumeSave = document.getElementById('btn-resume-save');
+
+resumeDropEl.addEventListener('click', () => resumeFileInput.click());
+resumeDropEl.addEventListener('dragover', (e) => { e.preventDefault(); resumeDropEl.classList.add('dragover'); });
+resumeDropEl.addEventListener('dragleave', () => resumeDropEl.classList.remove('dragover'));
+resumeDropEl.addEventListener('drop', (e) => {
+  e.preventDefault();
+  resumeDropEl.classList.remove('dragover');
+  if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+    setResumeFile(e.dataTransfer.files[0]);
+  }
+});
+resumeFileInput.addEventListener('change', () => {
+  if (resumeFileInput.files && resumeFileInput.files[0]) {
+    setResumeFile(resumeFileInput.files[0]);
+  }
+});
+
+function setResumeFile(file) {
+  if (file.type !== 'application/pdf') {
+    resumeStatusEl.textContent = '只支持 PDF 格式的简历文件';
+    resumeStatusEl.className = 'status error';
+    return;
+  }
+  selectedResumeFile = file;
+  resumeFilenameEl.textContent = `已选择：${file.name}`;
+  btnResumeExtract.disabled = false;
+  resumeStatusEl.textContent = '';
+  resumeStatusEl.className = 'status';
+}
+
+btnResumeExtract.addEventListener('click', async () => {
+  if (!selectedResumeFile) return;
+  resumeStatusEl.textContent = 'AI 正在解析简历…';
+  resumeStatusEl.className = 'status';
+  btnResumeExtract.disabled = true;
+  btnResumeSave.disabled = true;
+
+  try {
+    const formData = new FormData();
+    formData.append('resume', selectedResumeFile);
+    const res = await fetch('/api/resume/extract', { method: 'POST', body: formData });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || '解析失败');
+
+    pendingResume = data.resume;
+    renderResumeResult(pendingResume);
+    resumeStatusEl.textContent = '解析完成，确认/编辑无误后点击保存';
+    resumeStatusEl.className = 'status ok';
+    btnResumeSave.disabled = false;
+  } catch (err) {
+    resumeStatusEl.textContent = '错误：' + err.message;
+    resumeStatusEl.className = 'status error';
+  } finally {
+    btnResumeExtract.disabled = false;
+  }
+});
+
+const RESUME_FIELDS = [
+  { key: 'name', label: '姓名' },
+  { key: 'gender', label: '性别' },
+  { key: 'age_or_birth', label: '年龄/出生年月' },
+  { key: 'phone', label: '手机号' },
+  { key: 'email', label: '邮箱' },
+  { key: 'education', label: '学历' },
+  { key: 'school', label: '毕业院校' },
+  { key: 'major', label: '专业' },
+  { key: 'position_applied', label: '投递岗位' },
+  { key: 'skills', label: '技能', multiline: true },
+  { key: 'work_experience', label: '工作经历', multiline: true },
+  { key: 'internship_experience', label: '实习经历', multiline: true },
+  { key: 'project_experience', label: '项目经历', multiline: true },
+  { key: 'campus_experience', label: '校园经历', multiline: true },
+  { key: 'summary', label: 'AI 一句话总结', multiline: true },
+];
+
+function renderResumeResult(resume) {
+  resumeResultEl.innerHTML = `
+    <div class="resume-form">
+      ${RESUME_FIELDS.map((f) => `
+        <div class="rf-row">
+          <label>${f.label}</label>
+          ${f.multiline
+            ? `<textarea data-field="${f.key}" rows="2">${escapeHtml(resume[f.key] || '')}</textarea>`
+            : `<input type="text" data-field="${f.key}" value="${escapeHtml(resume[f.key] || '')}" />`}
+        </div>
+      `).join('')}
+    </div>
+    <div class="rraw">来源文件：${escapeHtml(resume.file_name || '')} · 原文片段："${escapeHtml((resume.raw_text_excerpt || '').slice(0, 80))}…"</div>
+  `;
+}
+
+btnResumeSave.addEventListener('click', async () => {
+  if (!pendingResume) return;
+
+  // 从表单里读取（可能被用户编辑过）的最新值
+  const updated = { ...pendingResume };
+  resumeResultEl.querySelectorAll('[data-field]').forEach((el) => {
+    updated[el.dataset.field] = el.value;
+  });
+
+  try {
+    const res = await fetch('/api/resumes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ resumes: [updated] }),
+    });
+    if (!res.ok) throw new Error('保存失败');
+    resumeStatusEl.textContent = '已保存到简历库';
+    resumeStatusEl.className = 'status ok';
+    pendingResume = null;
+    selectedResumeFile = null;
+    resumeFileInput.value = '';
+    resumeFilenameEl.textContent = '';
+    btnResumeSave.disabled = true;
+    btnResumeExtract.disabled = true;
+    resumeResultEl.innerHTML = '<div class="empty-state">已保存，继续上传下一份简历吧</div>';
+    loadResumeList();
+  } catch (err) {
+    resumeStatusEl.textContent = '错误：' + err.message;
+    resumeStatusEl.className = 'status error';
+  }
+});
+
+async function loadResumeList() {
+  const res = await fetch('/api/resumes');
+  const data = await res.json();
+  const resumes = data.resumes || [];
+  const tbody = document.querySelector('#resume-table tbody');
+  if (resumes.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="11" class="empty-state">还没有保存过简历，去左侧上传一份试试</td></tr>`;
+  } else {
+    tbody.innerHTML = resumes.map((r) => `
+      <tr>
+        <td>${escapeHtml(r.name)}</td>
+        <td>${escapeHtml(r.gender || '-')}</td>
+        <td>${escapeHtml(r.age_or_birth || '-')}</td>
+        <td>${escapeHtml(r.phone || '-')}</td>
+        <td>${escapeHtml(r.education || '-')}</td>
+        <td>${escapeHtml(r.school || '-')}</td>
+        <td>${escapeHtml(r.major || '-')}</td>
+        <td>${escapeHtml(r.position_applied || '-')}</td>
+        <td class="ellipsis" title="${escapeHtml(r.skills || '')}">${escapeHtml(r.skills || '-')}</td>
+        <td>${formatTime(r.upload_time)}</td>
+        <td><button class="del-btn" data-id="${r.id}">删除</button></td>
+      </tr>
+    `).join('');
+  }
+
+  tbody.querySelectorAll('.del-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      await fetch(`/api/resumes/${btn.dataset.id}`, { method: 'DELETE' });
+      loadResumeList();
+    });
+  });
+}
+
+// ---- 初始加载：简历解析是默认打开的 Tab，进页面就把简历库加载出来 ----
+loadResumeList();

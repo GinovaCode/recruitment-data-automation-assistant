@@ -6,8 +6,13 @@
   "scripts": {
     "start": "node server/server.js"
   },
-  "engines": { "node": ">=18" },
+  "engines": {
+    "node": ">=18"
+  },
   "dependencies": {
-    "express": "^4.19.2"
+    "chart.js": "^4.4.4",
+    "express": "^4.19.2",
+    "multer": "^2.2.0",
+    "pdf-parse": "^2.4.5"
   }
 }
