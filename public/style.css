@@ -163,6 +163,20 @@ textarea:focus {
 .table-header { display: flex; justify-content: space-between; align-items: center; }
 .table-header h2 { margin: 0; }
 
+.section-title {
+  font-size: 14px; font-weight: 700; color: var(--text-dim);
+  text-transform: uppercase; letter-spacing: 0.5px;
+  margin: 28px 0 14px;
+}
+.section-title:first-child { margin-top: 0; }
+
+.btn-danger {
+  background: #fff; border: 1px solid #f0c6c0; color: #c0392b;
+  padding: 8px 16px; border-radius: 9px; cursor: pointer; font-size: 13px; font-weight: 600;
+  transition: background 0.15s, border-color 0.15s;
+}
+.btn-danger:hover { background: #fce8e6; border-color: #c0392b; }
+
 table { width: 100%; border-collapse: collapse; margin-top: 14px; font-size: 13px; }
 th, td { text-align: left; padding: 11px 10px; border-bottom: 1px solid var(--border); }
 th {

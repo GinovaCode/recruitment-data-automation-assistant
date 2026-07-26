@@ -334,6 +334,17 @@ app.delete('/api/resumes/:id', (req, res) => {
   res.json({ resumes: filtered });
 });
 
+// ---- Demo 数据重置 ----
+// 这是一个单实例、无鉴权、所有访客共享同一份数据的 demo（这是 demo 的合理简化，不是 bug，
+// 但意味着任何人在任何地方做的测试，都会被下一个打开这个链接的人看到）。
+// 提供一个显式的"清空"入口，方便你在正式把链接发给面试官之前，把自己测试时产生的数据清掉，
+// 而不需要重新部署。生产环境这里应该换成"按团队/按会话隔离数据"，而不是靠人工点一下清空。
+app.post('/api/reset', (req, res) => {
+  saveRecords([]);
+  saveResumes([]);
+  res.json({ ok: true, message: '已清空招聘记录库与简历库' });
+});
+
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
   console.log(`招聘数据自动化 Demo 运行在 http://localhost:${PORT}`);

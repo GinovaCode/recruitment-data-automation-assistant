@@ -1,0 +1,8 @@
+node_modules/
+.env
+
+# demo 级 JSON "数据库" —— 这是本地/每个人自己测试产生的数据，不应该跟着代码一起提交和部署。
+# 否则你在 VSCode 本地测试时产生的数据会被 git 提交并随下次部署一起"种"进 Render 上的线上环境，
+# 导致面试官打开线上链接时看到你自己测试时留下的记录。
+server/db.json
+server/resumes.json

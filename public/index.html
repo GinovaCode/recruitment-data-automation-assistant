@@ -87,9 +87,13 @@ HR-李雯 14:02
 HR-李雯 14:30
 王五那边复试完了，技术总监反馈不错，可以进终面"></textarea>
           <div class="actions">
-            <button id="btn-sample" class="btn-ghost">填充示例文本</button>
+            <button id="btn-sample" class="btn-ghost">填充示例文本（聊天格式）</button>
+            <button id="btn-sample-doc" class="btn-ghost">填充示例文本（文档格式）</button>
             <button id="btn-extract" class="btn-primary">AI 提取结构化数据</button>
           </div>
+          <p class="hint" style="margin-top:10px">
+            提示：点击"填充示例文本"，即可看到一份模拟文本。
+          </p>
           <div id="extract-status" class="status"></div>
         </div>
 
@@ -122,7 +126,14 @@ HR-李雯 14:30
     </section>
 
     <section id="dashboard" class="tab-panel">
-      <div class="dash-stats" id="dash-stats"></div>
+      <div class="table-header">
+        <h2 class="section-title">总览（两个数据库合计）</h2>
+        <button id="btn-reset-demo" class="btn-danger">清空全部 demo 数据</button>
+      </div>
+      <div class="dash-stats" id="dash-stats-overview"></div>
+
+      <h2 class="section-title">招聘记录库（来自"数据导入"）</h2>
+      <div class="dash-stats" id="dash-stats-records"></div>
       <div class="panel-grid">
         <div class="card">
           <h2>招聘漏斗</h2>
@@ -131,6 +142,19 @@ HR-李雯 14:30
         <div class="card">
           <h2>各岗位候选人分布</h2>
           <canvas id="position-chart" height="220"></canvas>
+        </div>
+      </div>
+
+      <h2 class="section-title">简历库（来自"简历解析"）</h2>
+      <div class="dash-stats" id="dash-stats-resumes"></div>
+      <div class="panel-grid">
+        <div class="card">
+          <h2>学历分布</h2>
+          <canvas id="edu-chart" height="220"></canvas>
+        </div>
+        <div class="card">
+          <h2>意向岗位分布</h2>
+          <canvas id="resume-position-chart" height="220"></canvas>
         </div>
       </div>
     </section>
