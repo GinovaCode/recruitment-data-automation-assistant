@@ -3,9 +3,10 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>招聘数据自动化助手 · AI Demo</title>
-<link rel="stylesheet" href="style.css" />
-<script src="vendor/chart.umd.js"></script>
+<title>招聘数据自动化助手</title>
+<link rel="stylesheet" href="/style.css" />
+<script src="/vendor/chart.umd.js" defer></script>
+<script src="/app.js" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -13,22 +14,33 @@
       <span class="brand-mark">招</span>
       <div>
         <h1>招聘数据自动化助手</h1>
-        <p class="subtitle">替代手工录入 · AI结构化抽取 · 实时看板</p>
+        <p class="subtitle" id="workspace-line">加载中…</p>
       </div>
     </div>
+
     <nav class="tabs">
       <button class="tab-btn active" data-tab="resume">简历解析</button>
       <button class="tab-btn" data-tab="ingest">数据导入</button>
       <button class="tab-btn" data-tab="dashboard">招聘看板</button>
+      <button class="tab-btn" data-tab="settings">设置</button>
     </nav>
+
+    <div class="user-box">
+      <span id="quota-badge" class="pill" title="今日 AI 调用额度">额度加载中</span>
+      <span id="user-name" class="user-name"></span>
+      <button id="btn-logout" class="btn-ghost small">退出</button>
+    </div>
   </header>
 
+  <div id="ai-warning" class="banner warn hidden"></div>
+
   <main>
+    <!-- ================= 简历解析 ================= -->
     <section id="resume" class="tab-panel active">
       <div class="panel-grid">
         <div class="card">
           <h2>上传简历 PDF</h2>
-          <p class="hint">支持文本版 PDF 简历（非扫描图片）。AI 会自动识别基本信息与经历特点，识别后可编辑确认再保存。</p>
+          <p class="hint">支持带文字层的 PDF（扫描件需先 OCR）。解析结果可编辑确认后再入库，原文会一并保存以便复核。</p>
           <div class="upload-zone" id="resume-drop">
             <input type="file" id="resume-file" accept="application/pdf" hidden />
             <div class="upload-hint">
@@ -39,14 +51,14 @@
           <div class="actions">
             <button id="btn-resume-extract" class="btn-primary" disabled>AI 解析简历</button>
           </div>
-          <div id="resume-status" class="status"></div>
+          <div id="resume-status" class="status" aria-live="polite"></div>
         </div>
 
         <div class="card">
           <h2>确认并保存</h2>
-          <p class="hint">解析结果显示在这里，确认无误后保存进简历库。</p>
+          <p class="hint">直接修改下方字段，确认无误后保存进简历库（字段留空不会覆盖已有内容）。</p>
           <div id="resume-result" class="results-list">
-            <div class="empty-state">还没有解析结果，先在左侧上传一份 PDF 简历试试</div>
+            <div class="empty-state">还没有解析结果，先在左侧上传一份 PDF 简历</div>
           </div>
           <div class="actions">
             <button id="btn-resume-save" class="btn-primary" disabled>保存到简历库</button>
@@ -57,85 +69,117 @@
       <div class="card">
         <div class="table-header">
           <h2>简历库</h2>
-          <button id="btn-resume-refresh" class="btn-ghost">刷新</button>
+          <div class="filter-row">
+            <input id="resume-q" class="input" type="search" placeholder="搜索姓名 / 院校 / 技能" />
+            <input id="resume-edu" class="input sm" type="text" placeholder="学历" />
+            <button id="btn-resume-search" class="btn-ghost">查询</button>
+            <button id="btn-resume-refresh" class="btn-ghost">刷新</button>
+          </div>
         </div>
-        <table id="resume-table">
-          <thead>
-            <tr>
-              <th>姓名</th><th>性别</th><th>年龄/出生</th><th>手机号</th><th>学历</th><th>毕业院校</th><th>专业</th><th>投递岗位</th><th>技能</th><th>上传时间</th><th></th>
-            </tr>
-          </thead>
-          <tbody></tbody>
-        </table>
+        <div class="table-wrap">
+          <table id="resume-table">
+            <thead>
+              <tr>
+                <th>姓名</th><th>性别</th><th>年龄/出生</th><th>手机号</th><th>学历</th>
+                <th>毕业院校</th><th>专业</th><th>投递岗位</th><th>入库时间</th><th>操作</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div class="pager" id="resume-pager"></div>
       </div>
     </section>
 
+    <!-- ================= 数据导入 ================= -->
     <section id="ingest" class="tab-panel">
       <div class="panel-grid">
         <div class="card">
           <h2>粘贴原始文本</h2>
-          <p class="hint">模拟企业微信群聊记录 / 腾讯文档内容。实际开发中该步骤由企业微信消息/ 腾讯文档开放平台 API 自动触发，无需人工粘贴。</p>
+          <p class="hint">
+            支持企业微信群聊记录、腾讯文档等非结构化文本。生产环境由企微 / 文档平台回调自动触发，
+            这里的粘贴入口同时作为人工补录通道。
+          </p>
           <div class="source-select">
             <label><input type="radio" name="channel" value="企业微信群" checked /> 企业微信群聊记录</label>
             <label><input type="radio" name="channel" value="腾讯文档" /> 腾讯文档内容</label>
+            <label><input type="radio" name="channel" value="邮件" /> 邮件正文</label>
           </div>
           <textarea id="raw-text" rows="10" placeholder="支持真实群聊格式，例如：
 HR-李雯 14:02
 张三前端岗，简历筛选过了，约的周四上午10点初面
 面试官-王工 14:05
-收到
-HR-李雯 14:30
-王五那边复试完了，技术总监反馈不错，可以进终面"></textarea>
+收到"></textarea>
           <div class="actions">
-            <button id="btn-sample" class="btn-ghost">填充示例文本（企业微信群聊格式）</button>
-            <button id="btn-sample-doc" class="btn-ghost">填充示例文本（腾讯文档格式）</button>
+            <button id="btn-sample" class="btn-ghost">填入群聊示例</button>
+            <button id="btn-sample-doc" class="btn-ghost">填入文档示例</button>
             <button id="btn-extract" class="btn-primary">AI 提取结构化数据</button>
           </div>
-          <p class="hint" style="margin-top:10px">
-            提示：没有真实的腾讯文档导出内容也没关系——选中上方"腾讯文档内容"来源，点击"填充示例文本（腾讯文档格式）"，
-            即可看到一份模拟的、非聊天气泡形式的招聘进度表文本（这正是测试"文本粘贴"入口是否能应对不同文本形态的方式，
-            demo 阶段本来就不需要真实对接腾讯文档 API）。
-          </p>
-          <div id="extract-status" class="status"></div>
+          <div id="extract-status" class="status" aria-live="polite"></div>
         </div>
 
         <div class="card">
           <h2>确认并保存</h2>
-          <p class="hint">AI 抽取结果会显示在这里，确认无误后保存进招聘数据库。</p>
+          <p class="hint">抽取结果可直接编辑；阶段字段会被校正为系统允许的取值。</p>
           <div id="extract-results" class="results-list">
-            <div class="empty-state">还没有抽取结果，先在左侧粘贴文本试试</div>
+            <div class="empty-state">还没有抽取结果，先在左侧粘贴文本</div>
           </div>
           <div class="actions">
-            <button id="btn-save" class="btn-primary" disabled>保存到数据库</button>
+            <button id="btn-save" class="btn-primary" disabled>保存到记录库</button>
           </div>
         </div>
       </div>
 
       <div class="card">
         <div class="table-header">
-          <h2>导入记录库</h2>
-          <button id="btn-import-refresh" class="btn-ghost">刷新</button>
+          <h2>招聘记录库</h2>
+          <div class="filter-row">
+            <input id="records-q" class="input" type="search" placeholder="搜索候选人 / 岗位 / 负责人" />
+            <select id="records-stage" class="input sm"></select>
+            <select id="records-sort" class="input sm">
+              <option value="updated_at">按更新时间</option>
+              <option value="created_at">按创建时间</option>
+              <option value="candidate">按候选人</option>
+              <option value="stage">按阶段</option>
+            </select>
+            <button id="btn-records-search" class="btn-ghost">查询</button>
+          </div>
         </div>
-        <table id="records-table">
-          <thead>
-            <tr>
-              <th>候选人</th><th>岗位</th><th>阶段</th><th>负责人</th><th>下一步</th><th>来源</th><th>更新时间</th><th></th>
-            </tr>
-          </thead>
-          <tbody></tbody>
-        </table>
+        <div class="table-wrap">
+          <table id="records-table">
+            <thead>
+              <tr>
+                <th><input type="checkbox" id="records-select-all" /></th>
+                <th>候选人</th><th>岗位</th><th>阶段</th><th>负责人</th><th>下一步</th>
+                <th>来源</th><th>更新时间</th><th>操作</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div class="table-footer">
+          <div class="pager" id="records-pager"></div>
+          <button id="btn-records-bulk-delete" class="btn-danger small" disabled>删除所选</button>
+        </div>
       </div>
     </section>
 
+    <!-- ================= 招聘看板 ================= -->
     <section id="dashboard" class="tab-panel">
       <div class="table-header">
-        <h2 class="section-title">总览（两个数据库合计）</h2>
-        <button id="btn-reset-demo" class="btn-danger">清空全部 demo 数据</button>
+        <h2 class="section-title">总览</h2>
+        <div class="filter-row">
+          <select id="dash-range" class="input sm">
+            <option value="7">近 7 天</option>
+            <option value="30" selected>近 30 天</option>
+            <option value="90">近 90 天</option>
+          </select>
+          <button id="btn-dash-refresh" class="btn-ghost">刷新</button>
+        </div>
       </div>
       <div class="dash-stats" id="dash-stats-overview"></div>
 
-      <h2 class="section-title">招聘记录库（来自"数据导入"）</h2>
-      <div class="dash-stats" id="dash-stats-records"></div>
+      <h2 class="section-title">招聘记录</h2>
       <div class="panel-grid">
         <div class="card">
           <h2>招聘漏斗</h2>
@@ -147,7 +191,7 @@ HR-李雯 14:30
         </div>
       </div>
 
-      <h2 class="section-title">简历库（来自"简历解析"）</h2>
+      <h2 class="section-title">简历库</h2>
       <div class="dash-stats" id="dash-stats-resumes"></div>
       <div class="panel-grid">
         <div class="card">
@@ -159,9 +203,67 @@ HR-李雯 14:30
           <canvas id="resume-position-chart" height="220"></canvas>
         </div>
       </div>
+
+      <div class="card">
+        <h2>操作记录</h2>
+        <p class="hint">谁在什么时候导入了什么、删除了什么，都留痕可查。</p>
+        <div class="table-wrap">
+          <table id="activity-table">
+            <thead><tr><th>时间</th><th>动作</th><th>对象</th><th>详情</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 设置 ================= -->
+    <section id="settings" class="tab-panel">
+      <div class="panel-grid">
+        <div class="card">
+          <h2>修改口令</h2>
+          <p class="hint">修改后其它设备上的登录状态会立即失效。</p>
+          <label for="cur-password">当前口令</label>
+          <input id="cur-password" class="input" type="password" autocomplete="current-password" />
+          <label for="new-password">新口令</label>
+          <input id="new-password" class="input" type="password" autocomplete="new-password" />
+          <div class="actions">
+            <button id="btn-change-password" class="btn-primary">提交</button>
+          </div>
+          <div id="password-status" class="status" aria-live="polite"></div>
+        </div>
+
+        <div class="card">
+          <h2>工作区成员</h2>
+          <p class="hint">只有管理员可以添加成员，新成员默认归属当前工作区。</p>
+          <div class="table-wrap">
+            <table id="users-table">
+              <thead><tr><th>邮箱</th><th>姓名</th><th>角色</th><th>最近登录</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <details class="add-user">
+            <summary>添加成员</summary>
+            <label for="new-user-email">邮箱</label>
+            <input id="new-user-email" class="input" type="email" />
+            <label for="new-user-name">姓名</label>
+            <input id="new-user-name" class="input" type="text" />
+            <label for="new-user-password">初始口令</label>
+            <input id="new-user-password" class="input" type="password" />
+            <label for="new-user-role">角色</label>
+            <select id="new-user-role" class="input">
+              <option value="member">member（只用不管理）</option>
+              <option value="admin">admin（可管理成员）</option>
+            </select>
+            <div class="actions">
+              <button id="btn-add-user" class="btn-primary">创建成员</button>
+            </div>
+            <div id="add-user-status" class="status" aria-live="polite"></div>
+          </details>
+        </div>
+      </div>
     </section>
   </main>
 
-  <script src="app.js"></script>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 </body>
 </html>

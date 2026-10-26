@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>招聘数据自动化助手 · AI Demo</title>
+<link rel="stylesheet" href="style.css" />
+<script src="vendor/chart.umd.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">招</span>
+      <div>
+        <h1>招聘数据自动化助手</h1>
+        <p class="subtitle">替代手工录入 · AI结构化抽取 · 实时看板</p>
+      </div>
+    </div>
+    <nav class="tabs">
+      <button class="tab-btn active" data-tab="resume">简历解析</button>
+      <button class="tab-btn" data-tab="ingest">数据导入</button>
+      <button class="tab-btn" data-tab="dashboard">招聘看板</button>
+    </nav>
+  </header>
+
+  <main>
+    <section id="resume" class="tab-panel active">
+      <div class="panel-grid">
+        <div class="card">
+          <h2>上传简历 PDF</h2>
+          <p class="hint">支持文本版 PDF 简历（非扫描图片）。AI 会自动识别基本信息与经历特点，识别后可编辑确认再保存。</p>
+          <div class="upload-zone" id="resume-drop">
+            <input type="file" id="resume-file" accept="application/pdf" hidden />
+            <div class="upload-hint">
+              <div>点击选择 PDF，或将文件拖拽到此处</div>
+              <div class="upload-filename" id="resume-filename"></div>
+            </div>
+          </div>
+          <div class="actions">
+            <button id="btn-resume-extract" class="btn-primary" disabled>AI 解析简历</button>
+          </div>
+          <div id="resume-status" class="status"></div>
+        </div>
+
+        <div class="card">
+          <h2>确认并保存</h2>
+          <p class="hint">解析结果显示在这里，确认无误后保存进简历库。</p>
+          <div id="resume-result" class="results-list">
+            <div class="empty-state">还没有解析结果，先在左侧上传一份 PDF 简历试试</div>
+          </div>
+          <div class="actions">
+            <button id="btn-resume-save" class="btn-primary" disabled>保存到简历库</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="table-header">
+          <h2>简历库</h2>
+          <button id="btn-resume-refresh" class="btn-ghost">刷新</button>
+        </div>
+        <table id="resume-table">
+          <thead>
+            <tr>
+              <th>姓名</th><th>性别</th><th>年龄/出生</th><th>手机号</th><th>学历</th><th>毕业院校</th><th>专业</th><th>投递岗位</th><th>技能</th><th>上传时间</th><th></th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="ingest" class="tab-panel">
+      <div class="panel-grid">
+        <div class="card">
+          <h2>粘贴原始文本</h2>
+          <p class="hint">模拟企业微信群聊记录 / 腾讯文档内容。实际开发中该步骤由企业微信消息/ 腾讯文档开放平台 API 自动触发，无需人工粘贴。</p>
+          <div class="source-select">
+            <label><input type="radio" name="channel" value="企业微信群" checked /> 企业微信群聊记录</label>
+            <label><input type="radio" name="channel" value="腾讯文档" /> 腾讯文档内容</label>
+          </div>
+          <textarea id="raw-text" rows="10" placeholder="支持真实群聊格式，例如：
+HR-李雯 14:02
+张三前端岗，简历筛选过了，约的周四上午10点初面
+面试官-王工 14:05
+收到
+HR-李雯 14:30
+王五那边复试完了，技术总监反馈不错，可以进终面"></textarea>
+          <div class="actions">
+            <button id="btn-sample" class="btn-ghost">填充示例文本（企业微信群聊格式）</button>
+            <button id="btn-sample-doc" class="btn-ghost">填充示例文本（腾讯文档格式）</button>
+            <button id="btn-extract" class="btn-primary">AI 提取结构化数据</button>
+          </div>
+          <p class="hint" style="margin-top:10px">
+            提示：没有真实的腾讯文档导出内容也没关系——选中上方"腾讯文档内容"来源，点击"填充示例文本（腾讯文档格式）"，
+            即可看到一份模拟的、非聊天气泡形式的招聘进度表文本（这正是测试"文本粘贴"入口是否能应对不同文本形态的方式，
+            demo 阶段本来就不需要真实对接腾讯文档 API）。
+          </p>
+          <div id="extract-status" class="status"></div>
+        </div>
+
+        <div class="card">
+          <h2>确认并保存</h2>
+          <p class="hint">AI 抽取结果会显示在这里，确认无误后保存进招聘数据库。</p>
+          <div id="extract-results" class="results-list">
+            <div class="empty-state">还没有抽取结果，先在左侧粘贴文本试试</div>
+          </div>
+          <div class="actions">
+            <button id="btn-save" class="btn-primary" disabled>保存到数据库</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="table-header">
+          <h2>导入记录库</h2>
+          <button id="btn-import-refresh" class="btn-ghost">刷新</button>
+        </div>
+        <table id="records-table">
+          <thead>
+            <tr>
+              <th>候选人</th><th>岗位</th><th>阶段</th><th>负责人</th><th>下一步</th><th>来源</th><th>更新时间</th><th></th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="dashboard" class="tab-panel">
+      <div class="table-header">
+        <h2 class="section-title">总览（两个数据库合计）</h2>
+        <button id="btn-reset-demo" class="btn-danger">清空全部 demo 数据</button>
+      </div>
+      <div class="dash-stats" id="dash-stats-overview"></div>
+
+      <h2 class="section-title">招聘记录库（来自"数据导入"）</h2>
+      <div class="dash-stats" id="dash-stats-records"></div>
+      <div class="panel-grid">
+        <div class="card">
+          <h2>招聘漏斗</h2>
+          <canvas id="funnel-chart" height="220"></canvas>
+        </div>
+        <div class="card">
+          <h2>各岗位候选人分布</h2>
+          <canvas id="position-chart" height="220"></canvas>
+        </div>
+      </div>
+
+      <h2 class="section-title">简历库（来自"简历解析"）</h2>
+      <div class="dash-stats" id="dash-stats-resumes"></div>
+      <div class="panel-grid">
+        <div class="card">
+          <h2>学历分布</h2>
+          <canvas id="edu-chart" height="220"></canvas>
+        </div>
+        <div class="card">
+          <h2>意向岗位分布</h2>
+          <canvas id="resume-position-chart" height="220"></canvas>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,8 +1,28 @@
+# 依赖与构建产物
 node_modules/
-.env
+npm-debug.log*
 
-# demo 级 JSON "数据库" —— 这是本地/每个人自己测试产生的数据，不应该跟着代码一起提交和部署。
-# 否则你在 VSCode 本地测试时产生的数据会被 git 提交并随下次部署一起"种"进 Render 上的线上环境，
-# 导致面试官打开线上链接时看到你自己测试时留下的记录。
+# 环境变量（含密钥，绝不入库）
+.env
+.env.local
+.env.*.local
+
+# SQLite 数据库与 WAL 日志：属于运行时数据，不入库
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# 历史遗留的 JSON「数据库」（v1 demo 使用，v2 已改为 SQLite）
 server/db.json
 server/resumes.json
+
+# 编辑器与系统文件
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# 日志
+logs/
+*.log

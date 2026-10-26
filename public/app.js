@@ -1,4 +1,9 @@
-const STAGE_ORDER = ['简历筛选', '初面', '复试', '终面', 'Offer', '入职'];
+'use strict';
+
+// 前端：只负责交互与渲染，业务规则（谁能做什么、额度够不够、字段合不合法）全部交给服务端。
+// v1 的主要问题是在前端拉全量数据自己算统计、自己拼 SQL 式过滤，数据一多就不可用。
+
+const STAGE_ORDER = ['简历筛选', '初面', '复试', '终面', 'Offer', '入职', '已拒绝', '已放弃'];
 
 const SAMPLE_TEXT = `HR-李雯 09:14
 早，各位
@@ -10,19 +15,11 @@ HR-李雯 10:40
 王五（后端开发）刚复试完
 HR-李雯 10:41
 技术总监反馈不错，可以推进到终面
-面试官-赵工 10:42
-[强]
 HR-李雯 11:20
-刘芳 产品经理那个候选人，薪资没谈拢，她自己放弃了，辛苦了
+刘芳 产品经理那个候选人，薪资没谈拢，她自己放弃了
 HR-李雯 15:02
-陈晨数据分析岗初面通过了，本周安排复试
-HR-李雯 15:03
-我这边来负责
-HR-李雯 16:48
-小林UI设计那个已经发offer了，等对方回复中`;
+陈晨数据分析岗初面通过了，本周安排复试`;
 
-// 模拟"腾讯文档"里常见的招聘进度表写法：更像一段结构化摘要/表格文字，
-// 没有聊天气泡、没有发言人+时间戳，用来测试"文本粘贴"入口应对非聊天格式文本的能力。
 const SAMPLE_TEXT_DOC = `招聘进度跟踪表（更新至本周）
 
 岗位：前端开发工程师
@@ -30,506 +27,805 @@ const SAMPLE_TEXT_DOC = `招聘进度跟踪表（更新至本周）
 当前阶段：初面
 面试官：王工
 下一步：周四上午10点初面
-备注：简历筛选已通过，重点考察项目经验
 
 岗位：后端开发工程师
 候选人：王五
 当前阶段：终面
 面试官：技术总监-陈总
-下一步：安排终面时间
-备注：复试反馈良好
 
 岗位：产品经理
 候选人：刘芳
 当前阶段：已放弃
-负责HR：李雯
-备注：薪资未谈拢，候选人主动放弃
+负责HR：李雯`;
 
-岗位：数据分析
-候选人：陈晨
-当前阶段：复试
-负责HR：李雯
-下一步：本周内安排复试
+const state = {
+  user: null,
+  quota: null,
+  aiConfigured: true,
+  pendingRecords: [],
+  pendingResume: null,
+  currentFile: null,
+  records: { page: 1, pages: 1, selected: new Set() },
+  resumes: { page: 1, pages: 1 },
+  charts: { funnel: null, position: null, edu: null, resumePosition: null },
+};
 
-岗位：UI设计
-候选人：小林
-当前阶段：Offer
-负责HR：李雯
-备注：Offer已发出，等待候选人回复`;
+// ---------------- 通用工具 ----------------
 
-let pendingExtracted = [];
+function $(id) {
+  return document.getElementById(id);
+}
 
-// ---- Tab 切换 ----
-document.querySelectorAll('.tab-btn').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
-    document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
-    btn.classList.add('active');
-    document.getElementById(btn.dataset.tab).classList.add('active');
-    if (btn.dataset.tab === 'dashboard') loadDashboard();
-    if (btn.dataset.tab === 'resume') loadResumeList();
-    if (btn.dataset.tab === 'ingest') loadImportList();
+function escapeHtml(value) {
+  return String(value === null || value === undefined ? '' : value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function toast(message, kind = 'ok') {
+  const el = $('toast');
+  el.textContent = message;
+  el.className = `toast ${kind}`;
+  clearTimeout(toast._timer);
+  toast._timer = setTimeout(() => el.classList.add('hidden'), 4000);
+}
+
+function setStatus(el, message, kind = '') {
+  el.textContent = message || '';
+  el.className = kind ? `status ${kind}` : 'status';
+}
+
+// 统一请求封装：自动带 cookie、统一解析错误结构（后端永远返回 {error:{code,message,details}}）
+async function api(path, options = {}) {
+  const res = await fetch(path, {
+    credentials: 'same-origin',
+    headers: options.body instanceof FormData ? undefined : { 'Content-Type': 'application/json' },
+    ...options,
   });
-});
 
-document.getElementById('btn-sample').addEventListener('click', () => {
-  document.getElementById('raw-text').value = SAMPLE_TEXT;
-  document.querySelector('input[name="channel"][value="企业微信群"]').checked = true;
-});
-
-document.getElementById('btn-sample-doc').addEventListener('click', () => {
-  document.getElementById('raw-text').value = SAMPLE_TEXT_DOC;
-  document.querySelector('input[name="channel"][value="腾讯文档"]').checked = true;
-});
-
-// ---- AI 抽取 ----
-document.getElementById('btn-extract').addEventListener('click', async () => {
-  const text = document.getElementById('raw-text').value.trim();
-  const channel = document.querySelector('input[name="channel"]:checked').value;
-  const statusEl = document.getElementById('extract-status');
-  const resultsEl = document.getElementById('extract-results');
-  const saveBtn = document.getElementById('btn-save');
-
-  if (!text) {
-    statusEl.textContent = '请先粘贴一段文本';
-    statusEl.className = 'status error';
-    return;
+  if (res.status === 401) {
+    window.location.replace('/login.html');
+    throw new Error('登录状态已失效');
   }
 
-  statusEl.textContent = 'AI 正在抽取结构化数据…';
-  statusEl.className = 'status';
-  saveBtn.disabled = true;
-
-  try {
-    const res = await fetch('/api/extract', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, channel }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || '抽取失败');
-
-    pendingExtracted = data.records;
-    if (pendingExtracted.length === 0) {
-      resultsEl.innerHTML = '<div class="empty-state">未识别到有效的招聘信息，试试换一段文本</div>';
-      statusEl.textContent = '未抽取到数据';
-      statusEl.className = 'status error';
-      return;
+  let payload = null;
+  const text = await res.text();
+  if (text) {
+    try {
+      payload = JSON.parse(text);
+    } catch (_) {
+      payload = null;
     }
-
-    resultsEl.innerHTML = pendingExtracted.map((r) => `
-      <div class="result-item">
-        <span class="rname">${escapeHtml(r.candidate_name)}</span>
-        <span class="rmeta">${escapeHtml(r.position)} · <span class="stage-badge stage-${r.stage}">${r.stage}</span> · 负责人：${escapeHtml(r.interviewer || '未填')}</span>
-        ${r.next_action ? `<div class="rmeta">下一步：${escapeHtml(r.next_action)}</div>` : ''}
-        <div class="rraw">"${escapeHtml(r.raw_text)}"</div>
-      </div>
-    `).join('');
-
-    statusEl.textContent = `成功抽取 ${pendingExtracted.length} 条记录，确认后点击保存`;
-    statusEl.className = 'status ok';
-    saveBtn.disabled = false;
-  } catch (err) {
-    statusEl.textContent = '错误：' + err.message;
-    statusEl.className = 'status error';
-  }
-});
-
-// ---- 保存 ----
-document.getElementById('btn-save').addEventListener('click', async () => {
-  if (pendingExtracted.length === 0) return;
-  const statusEl = document.getElementById('extract-status');
-  try {
-    const res = await fetch('/api/records', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ records: pendingExtracted }),
-    });
-    if (!res.ok) throw new Error('保存失败');
-    statusEl.textContent = '已保存到数据库，下方“导入记录库”和“招聘看板”都能看到';
-    statusEl.className = 'status ok';
-    pendingExtracted = [];
-    document.getElementById('btn-save').disabled = true;
-    document.getElementById('extract-results').innerHTML = '<div class="empty-state">已保存，继续粘贴下一段文本吧</div>';
-    loadImportList();
-  } catch (err) {
-    statusEl.textContent = '错误：' + err.message;
-    statusEl.className = 'status error';
-  }
-});
-
-// ---- 招聘看板：统计 + 图表，数据来自"数据导入"的招聘记录库 + "简历解析"的简历库 ----
-// 注意：这里所有数字都是从数据库里现查现算的真实值，不预置/编造任何数据；
-// 数据库为空时就是 0，不会显示假的示例数字。
-// 看板分三块：总览（两个库合计）、招聘记录库（漏斗+岗位分布）、简历库（学历分布+意向岗位分布），
-// 对应"简历解析"和"数据导入"两个数据来源在看板里都有完整的统计+图表，而不只是塞一个数字。
-let funnelChart, positionChart, eduChart, resumePositionChart;
-
-async function loadDashboard() {
-  const [recordsRes, resumesRes] = await Promise.all([
-    fetch('/api/records'),
-    fetch('/api/resumes'),
-  ]);
-  const recordsData = await recordsRes.json();
-  const resumesData = await resumesRes.json();
-  const records = recordsData.records || [];
-  const resumes = resumesData.resumes || [];
-
-  renderOverviewStats(records, resumes);
-  renderRecordStats(records);
-  renderResumeStats(resumes);
-
-  // 图表渲染单独 try/catch：即便图表库因为某些原因没能正常加载，也不影响统计数字正常显示
-  try {
-    renderFunnel(records);
-    renderPositionChart(records);
-  } catch (err) {
-    console.error('招聘记录图表渲染失败：', err);
-  }
-  try {
-    renderEduChart(resumes);
-    renderResumePositionChart(resumes);
-  } catch (err) {
-    console.error('简历库图表渲染失败：', err);
-  }
-}
-
-function renderOverviewStats(records, resumes) {
-  document.getElementById('dash-stats-overview').innerHTML = `
-    <div class="stat-box"><div class="val">${records.length}</div><div class="label">招聘记录库总数</div></div>
-    <div class="stat-box"><div class="val">${resumes.length}</div><div class="label">简历库总数</div></div>
-    <div class="stat-box"><div class="val">${records.length + resumes.length}</div><div class="label">两个数据库合计条目数</div></div>
-  `;
-}
-
-function renderRecordStats(records) {
-  const inProgress = records.filter((r) => !['入职', '已拒绝', '已放弃'].includes(r.stage)).length;
-  const hired = records.filter((r) => r.stage === '入职').length;
-  const offer = records.filter((r) => r.stage === 'Offer').length;
-
-  document.getElementById('dash-stats-records').innerHTML = `
-    <div class="stat-box"><div class="val">${records.length}</div><div class="label">累计候选人</div></div>
-    <div class="stat-box"><div class="val">${inProgress}</div><div class="label">进行中</div></div>
-    <div class="stat-box"><div class="val">${offer}</div><div class="label">Offer阶段</div></div>
-    <div class="stat-box"><div class="val">${hired}</div><div class="label">已入职</div></div>
-  `;
-}
-
-function renderResumeStats(resumes) {
-  const total = resumes.length;
-  const withContact = resumes.filter((r) => (r.phone && r.phone.trim()) || (r.email && r.email.trim())).length;
-  const withSchool = resumes.filter((r) => r.school && r.school.trim()).length;
-
-  document.getElementById('dash-stats-resumes').innerHTML = `
-    <div class="stat-box"><div class="val">${total}</div><div class="label">简历库总数</div></div>
-    <div class="stat-box"><div class="val">${withContact}</div><div class="label">含有效联系方式（手机/邮箱）</div></div>
-    <div class="stat-box"><div class="val">${withSchool}</div><div class="label">含毕业院校信息</div></div>
-  `;
-}
-
-function renderFunnel(records) {
-  const counts = STAGE_ORDER.map((s) => records.filter((r) => r.stage === s).length);
-  const ctx = document.getElementById('funnel-chart');
-  if (funnelChart) funnelChart.destroy();
-  funnelChart = new Chart(ctx, {
-    type: 'bar',
-    data: {
-      labels: STAGE_ORDER,
-      datasets: [{ label: '候选人数', data: counts, backgroundColor: '#1f9d8a', borderRadius: 6 }],
-    },
-    options: {
-      plugins: { legend: { display: false } },
-      scales: { y: { beginAtZero: true, ticks: { stepSize: 1 } } },
-    },
-  });
-}
-
-function renderPositionChart(records) {
-  const byPosition = {};
-  records.forEach((r) => { byPosition[r.position] = (byPosition[r.position] || 0) + 1; });
-  const ctx = document.getElementById('position-chart');
-  if (positionChart) positionChart.destroy();
-  positionChart = new Chart(ctx, {
-    type: 'doughnut',
-    data: {
-      labels: Object.keys(byPosition),
-      datasets: [{
-        data: Object.values(byPosition),
-        backgroundColor: ['#1f9d8a', '#2166b0', '#e0a030', '#7a2fb0', '#c0392b', '#4c8a1f', '#5c6b7a'],
-      }],
-    },
-    options: { plugins: { legend: { position: 'bottom' } } },
-  });
-}
-
-function renderEduChart(resumes) {
-  const byEdu = {};
-  resumes.forEach((r) => {
-    const key = (r.education && r.education.trim()) || '未提及';
-    byEdu[key] = (byEdu[key] || 0) + 1;
-  });
-  const ctx = document.getElementById('edu-chart');
-  if (eduChart) eduChart.destroy();
-  eduChart = new Chart(ctx, {
-    type: 'doughnut',
-    data: {
-      labels: Object.keys(byEdu),
-      datasets: [{
-        data: Object.values(byEdu),
-        backgroundColor: ['#2166b0', '#1f9d8a', '#e0a030', '#7a2fb0', '#c0392b', '#4c8a1f', '#5c6b7a'],
-      }],
-    },
-    options: { plugins: { legend: { position: 'bottom' } } },
-  });
-}
-
-function renderResumePositionChart(resumes) {
-  const byPosition = {};
-  resumes.forEach((r) => {
-    const key = (r.position_applied && r.position_applied.trim()) || '未提及';
-    byPosition[key] = (byPosition[key] || 0) + 1;
-  });
-  const ctx = document.getElementById('resume-position-chart');
-  if (resumePositionChart) resumePositionChart.destroy();
-  resumePositionChart = new Chart(ctx, {
-    type: 'bar',
-    data: {
-      labels: Object.keys(byPosition),
-      datasets: [{ label: '简历数', data: Object.values(byPosition), backgroundColor: '#2166b0', borderRadius: 6 }],
-    },
-    options: {
-      plugins: { legend: { display: false } },
-      scales: { y: { beginAtZero: true, ticks: { stepSize: 1 } } },
-    },
-  });
-}
-
-// ---- 数据导入 Tab 下方的"导入记录库" ----
-async function loadImportList() {
-  const res = await fetch('/api/records');
-  const data = await res.json();
-  const records = data.records || [];
-  const tbody = document.querySelector('#records-table tbody');
-
-  if (records.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="8" class="empty-state">还没有导入过数据，先在上方粘贴文本并保存试试</td></tr>`;
-  } else {
-    tbody.innerHTML = records.map((r) => `
-      <tr>
-        <td>${escapeHtml(r.candidate_name)}</td>
-        <td>${escapeHtml(r.position)}</td>
-        <td><span class="stage-badge stage-${r.stage}">${r.stage}</span></td>
-        <td>${escapeHtml(r.interviewer || '-')}</td>
-        <td>${escapeHtml(r.next_action || '-')}</td>
-        <td>${escapeHtml(r.channel)}</td>
-        <td>${formatTime(r.update_time)}</td>
-        <td><button class="del-btn" data-id="${r.id}">删除</button></td>
-      </tr>
-    `).join('');
   }
 
-  tbody.querySelectorAll('.del-btn').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      await fetch(`/api/records/${btn.dataset.id}`, { method: 'DELETE' });
-      loadImportList();
-    });
-  });
+  if (!res.ok) {
+    const err = payload?.error || {};
+    const detail = Array.isArray(err.details) && err.details.length ? err.details[0].message : null;
+    const message = detail || err.message || `请求失败（${res.status}）`;
+    const e = new Error(message);
+    e.code = err.code;
+    e.status = res.status;
+    e.details = err.details;
+    throw e;
+  }
+  return payload;
 }
 
-document.getElementById('btn-import-refresh').addEventListener('click', loadImportList);
-document.getElementById('btn-resume-refresh').addEventListener('click', loadResumeList);
-
-function formatTime(iso) {
-  if (!iso) return '-';
+function fmtTime(iso) {
+  if (!iso) return '';
   const d = new Date(iso);
-  return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-function escapeHtml(str) {
-  return String(str).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function stageBadge(stage) {
+  const safe = STAGE_ORDER.includes(stage) ? stage : '简历筛选';
+  return `<span class="stage-badge" data-stage="${escapeHtml(safe)}">${escapeHtml(safe)}</span>`;
 }
 
-// ---- 简历解析 ----
-let selectedResumeFile = null;
-let pendingResume = null;
+// ---------------- 初始化 ----------------
 
-const resumeDropEl = document.getElementById('resume-drop');
-const resumeFileInput = document.getElementById('resume-file');
-const resumeFilenameEl = document.getElementById('resume-filename');
-const btnResumeExtract = document.getElementById('btn-resume-extract');
-const resumeStatusEl = document.getElementById('resume-status');
-const resumeResultEl = document.getElementById('resume-result');
-const btnResumeSave = document.getElementById('btn-resume-save');
-
-resumeDropEl.addEventListener('click', () => resumeFileInput.click());
-resumeDropEl.addEventListener('dragover', (e) => { e.preventDefault(); resumeDropEl.classList.add('dragover'); });
-resumeDropEl.addEventListener('dragleave', () => resumeDropEl.classList.remove('dragover'));
-resumeDropEl.addEventListener('drop', (e) => {
-  e.preventDefault();
-  resumeDropEl.classList.remove('dragover');
-  if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-    setResumeFile(e.dataTransfer.files[0]);
+async function init() {
+  try {
+    const me = await api('/api/auth/me');
+    state.user = me.user;
+    state.quota = me.quota;
+    state.aiConfigured = me.aiConfigured;
+  } catch (err) {
+    return; // api() 已处理跳转
   }
-});
-resumeFileInput.addEventListener('change', () => {
-  if (resumeFileInput.files && resumeFileInput.files[0]) {
-    setResumeFile(resumeFileInput.files[0]);
-  }
-});
 
-function setResumeFile(file) {
-  if (file.type !== 'application/pdf') {
-    resumeStatusEl.textContent = '只支持 PDF 格式的简历文件';
-    resumeStatusEl.className = 'status error';
+  $('user-name').textContent = state.user.name || state.user.email;
+  $('workspace-line').textContent = `工作区：${state.user.workspace?.name || '-'} · ${roleLabel(state.user.role)}`;
+
+  if (!state.aiConfigured) {
+    const banner = $('ai-warning');
+    banner.textContent = 'AI 服务未配置（缺少 DEEPSEEK_API_KEY），抽取与解析功能暂不可用，其余功能正常。';
+    banner.classList.remove('hidden');
+  }
+
+  renderQuota();
+  bindTabs();
+  bindResume();
+  bindIngest();
+  bindDashboard();
+  bindSettings();
+  loadResumeList();
+  renderStageFilter();
+}
+
+function roleLabel(role) {
+  return { owner: '所有者', admin: '管理员', member: '成员' }[role] || role;
+}
+
+function renderQuota() {
+  const badge = $('quota-badge');
+  if (!state.quota) {
+    badge.textContent = '额度未知';
     return;
   }
-  selectedResumeFile = file;
-  resumeFilenameEl.textContent = `已选择：${file.name}`;
-  btnResumeExtract.disabled = false;
-  resumeStatusEl.textContent = '';
-  resumeStatusEl.className = 'status';
+  badge.textContent = `本工作区今日额度上限 ${state.quota.dailyPerWorkspace} 次`;
 }
 
-btnResumeExtract.addEventListener('click', async () => {
-  if (!selectedResumeFile) return;
-  resumeStatusEl.textContent = 'AI 正在解析简历…';
-  resumeStatusEl.className = 'status';
-  btnResumeExtract.disabled = true;
-  btnResumeSave.disabled = true;
+function bindTabs() {
+  document.querySelectorAll('.tab-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
+      document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
+      btn.classList.add('active');
+      $(btn.dataset.tab).classList.add('active');
+      if (btn.dataset.tab === 'dashboard') loadDashboard();
+      if (btn.dataset.tab === 'settings') loadUsers();
+    });
+  });
+}
 
-  try {
-    const formData = new FormData();
-    formData.append('resume', selectedResumeFile);
-    const res = await fetch('/api/resume/extract', { method: 'POST', body: formData });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || '解析失败');
+function renderStageFilter() {
+  const sel = $('records-stage');
+  sel.innerHTML = ['<option value="">全部阶段</option>']
+    .concat(STAGE_ORDER.map((s) => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`))
+    .join('');
+}
 
-    pendingResume = data.resume;
-    renderResumeResult(pendingResume);
-    resumeStatusEl.textContent = '解析完成，确认/编辑无误后点击保存';
-    resumeStatusEl.className = 'status ok';
-    btnResumeSave.disabled = false;
-  } catch (err) {
-    resumeStatusEl.textContent = '错误：' + err.message;
-    resumeStatusEl.className = 'status error';
-  } finally {
-    btnResumeExtract.disabled = false;
+// ---------------- 简历解析 ----------------
+
+function bindResume() {
+  const drop = $('resume-drop');
+  const input = $('resume-file');
+
+  drop.addEventListener('click', () => input.click());
+  drop.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    drop.classList.add('drag');
+  });
+  drop.addEventListener('dragleave', () => drop.classList.remove('drag'));
+  drop.addEventListener('drop', (e) => {
+    e.preventDefault();
+    drop.classList.remove('drag');
+    if (e.dataTransfer.files.length) {
+      input.files = e.dataTransfer.files;
+      onFileChosen();
+    }
+  });
+
+  input.addEventListener('change', onFileChosen);
+
+  $('btn-resume-extract').addEventListener('click', extractResume);
+  $('btn-resume-save').addEventListener('click', saveResume);
+  $('btn-resume-search').addEventListener('click', () => {
+    state.resumes.page = 1;
+    loadResumeList();
+  });
+  $('btn-resume-refresh').addEventListener('click', () => loadResumeList());
+  $('resume-q').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      state.resumes.page = 1;
+      loadResumeList();
+    }
+  });
+}
+
+function onFileChosen() {
+  const file = $('resume-file').files[0];
+  state.currentFile = file || null;
+  $('resume-filename').textContent = file ? `${file.name}（${(file.size / 1024).toFixed(0)} KB）` : '';
+  $('btn-resume-extract').disabled = !file || !state.aiConfigured;
+  if (!state.aiConfigured && file) {
+    setStatus($('resume-status'), 'AI 服务未配置，暂时无法解析', 'error');
   }
-});
+}
 
 const RESUME_FIELDS = [
-  { key: 'name', label: '姓名' },
-  { key: 'gender', label: '性别' },
-  { key: 'age_or_birth', label: '年龄/出生年月' },
-  { key: 'phone', label: '手机号' },
-  { key: 'email', label: '邮箱' },
-  { key: 'education', label: '学历' },
-  { key: 'school', label: '毕业院校' },
-  { key: 'major', label: '专业' },
-  { key: 'position_applied', label: '投递岗位' },
-  { key: 'skills', label: '技能', multiline: true },
-  { key: 'work_experience', label: '工作经历', multiline: true },
-  { key: 'internship_experience', label: '实习经历', multiline: true },
-  { key: 'project_experience', label: '项目经历', multiline: true },
-  { key: 'campus_experience', label: '校园经历', multiline: true },
-  { key: 'summary', label: 'AI 一句话总结', multiline: true },
+  ['name', '姓名'],
+  ['gender', '性别'],
+  ['age_or_birth', '年龄/出生'],
+  ['phone', '手机号'],
+  ['email', '邮箱'],
+  ['education', '学历'],
+  ['school', '毕业院校'],
+  ['major', '专业'],
+  ['position_applied', '投递岗位'],
+  ['skills', '技能'],
+  ['work_experience', '工作经历'],
+  ['internship_experience', '实习经历'],
+  ['project_experience', '项目经历'],
+  ['campus_experience', '校园经历'],
+  ['summary', '亮点摘要'],
 ];
 
-function renderResumeResult(resume) {
-  resumeResultEl.innerHTML = `
-    <div class="resume-form">
-      ${RESUME_FIELDS.map((f) => `
-        <div class="rf-row">
-          <label>${f.label}</label>
-          ${f.multiline
-            ? `<textarea data-field="${f.key}" rows="2">${escapeHtml(resume[f.key] || '')}</textarea>`
-            : `<input type="text" data-field="${f.key}" value="${escapeHtml(resume[f.key] || '')}" />`}
-        </div>
-      `).join('')}
-    </div>
-    <div class="rraw">来源文件：${escapeHtml(resume.file_name || '')} · 原文片段："${escapeHtml((resume.raw_text_excerpt || '').slice(0, 80))}…"</div>
-  `;
-}
+async function extractResume() {
+  if (!state.currentFile) return;
+  const statusEl = $('resume-status');
+  const btn = $('btn-resume-extract');
 
-btnResumeSave.addEventListener('click', async () => {
-  if (!pendingResume) return;
+  btn.disabled = true;
+  setStatus(statusEl, '正在解析 PDF 并调用 AI…');
 
-  // 从表单里读取（可能被用户编辑过）的最新值
-  const updated = { ...pendingResume };
-  resumeResultEl.querySelectorAll('[data-field]').forEach((el) => {
-    updated[el.dataset.field] = el.value;
-  });
+  const form = new FormData();
+  form.append('resume', state.currentFile);
 
   try {
-    const res = await fetch('/api/resumes', {
+    const data = await api('/api/extract/resume', { method: 'POST', body: form });
+    state.pendingResume = data.resume;
+    renderResumeEditor(data.resume);
+    $('btn-resume-save').disabled = false;
+    setStatus(statusEl, `解析完成（${data.meta?.pageCount || '?'} 页），请核对后保存`, 'ok');
+  } catch (err) {
+    setStatus(statusEl, '错误：' + err.message, 'error');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function renderResumeEditor(resume) {
+  const wrap = $('resume-result');
+  wrap.innerHTML = RESUME_FIELDS.map(([key, label]) => {
+    const value = resume[key] || '';
+    const isLong = ['work_experience', 'internship_experience', 'project_experience', 'campus_experience', 'summary'].includes(key);
+    return `
+      <div class="field">
+        <label for="rf-${key}">${label}</label>
+        ${isLong
+          ? `<textarea id="rf-${key}" class="input" rows="3">${escapeHtml(value)}</textarea>`
+          : `<input id="rf-${key}" class="input" type="text" value="${escapeHtml(value)}" />`}
+      </div>`;
+  }).join('');
+}
+
+function collectResumeForm() {
+  const out = {};
+  for (const [key] of RESUME_FIELDS) {
+    const el = $(`rf-${key}`);
+    if (el) out[key] = el.value.trim();
+  }
+  if (state.pendingResume) {
+    out.file_name = state.pendingResume.file_name || '';
+    out.file_size = state.pendingResume.file_size || 0;
+    out.raw_text = state.pendingResume.raw_text || '';
+  }
+  return out;
+}
+
+async function saveResume() {
+  const statusEl = $('resume-status');
+  const payload = collectResumeForm();
+  try {
+    const data = await api('/api/resumes', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ resumes: [updated] }),
+      body: JSON.stringify({ resumes: [payload] }),
     });
-    if (!res.ok) throw new Error('保存失败');
-    resumeStatusEl.textContent = '已保存到简历库';
-    resumeStatusEl.className = 'status ok';
-    pendingResume = null;
-    selectedResumeFile = null;
-    resumeFileInput.value = '';
-    resumeFilenameEl.textContent = '';
-    btnResumeSave.disabled = true;
-    btnResumeExtract.disabled = true;
-    resumeResultEl.innerHTML = '<div class="empty-state">已保存，继续上传下一份简历吧</div>';
+    if (data.inserted === 0) {
+      setStatus(statusEl, '这份简历已在库中（按姓名、手机号、邮箱、院校识别为重复），未重复入库', 'error');
+    } else {
+      setStatus(statusEl, '已保存到简历库', 'ok');
+      toast('已保存到简历库');
+    }
+    state.pendingResume = null;
+    state.currentFile = null;
+    $('resume-file').value = '';
+    $('resume-filename').textContent = '';
+    $('btn-resume-save').disabled = true;
+    $('btn-resume-extract').disabled = true;
+    $('resume-result').innerHTML = '<div class="empty-state">已处理完成，可继续上传下一份</div>';
     loadResumeList();
   } catch (err) {
-    resumeStatusEl.textContent = '错误：' + err.message;
-    resumeStatusEl.className = 'status error';
+    setStatus(statusEl, '错误：' + err.message, 'error');
+  }
+}
+
+async function loadResumeList() {
+  const params = new URLSearchParams({ page: state.resumes.page, pageSize: 20 });
+  const q = $('resume-q').value.trim();
+  const edu = $('resume-edu').value.trim();
+  if (q) params.set('q', q);
+  if (edu) params.set('education', edu);
+
+  const tbody = $('resume-table').querySelector('tbody');
+  tbody.innerHTML = '<tr><td colspan="10" class="loading">加载中…</td></tr>';
+
+  try {
+    const data = await api(`/api/resumes?${params}`);
+    if (!data.resumes.length) {
+      tbody.innerHTML = '<tr><td colspan="10" class="empty-state">暂无数据</td></tr>';
+    } else {
+      tbody.innerHTML = data.resumes.map((r) => `
+        <tr>
+          <td>${escapeHtml(r.name)}</td>
+          <td>${escapeHtml(r.gender)}</td>
+          <td>${escapeHtml(r.ageOrBirth)}</td>
+          <td>${escapeHtml(r.phone)}</td>
+          <td>${escapeHtml(r.education)}</td>
+          <td>${escapeHtml(r.school)}</td>
+          <td>${escapeHtml(r.major)}</td>
+          <td>${escapeHtml(r.positionApplied)}</td>
+          <td>${fmtTime(r.createdAt)}</td>
+          <td><button class="btn-danger small" data-del-resume="${r.id}">删除</button></td>
+        </tr>`).join('');
+    }
+    renderPager('resume-pager', data.pagination, (page) => {
+      state.resumes.page = page;
+      loadResumeList();
+    });
+  } catch (err) {
+    tbody.innerHTML = `<tr><td colspan="10" class="status error">加载失败：${escapeHtml(err.message)}</td></tr>`;
+  }
+}
+
+// ---------------- 数据导入 ----------------
+
+function bindIngest() {
+  $('btn-sample').addEventListener('click', () => {
+    $('raw-text').value = SAMPLE_TEXT;
+    document.querySelector('input[name="channel"][value="企业微信群"]').checked = true;
+  });
+  $('btn-sample-doc').addEventListener('click', () => {
+    $('raw-text').value = SAMPLE_TEXT_DOC;
+    document.querySelector('input[name="channel"][value="腾讯文档"]').checked = true;
+  });
+  $('btn-extract').addEventListener('click', extractRecords);
+  $('btn-save').addEventListener('click', saveRecords);
+  $('records-stage').addEventListener('change', () => {
+    state.records.page = 1;
+    loadRecords();
+  });
+  $('records-sort').addEventListener('change', () => {
+    state.records.page = 1;
+    loadRecords();
+  });
+  $('btn-records-search').addEventListener('click', () => {
+    state.records.page = 1;
+    loadRecords();
+  });
+  $('records-q').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      state.records.page = 1;
+      loadRecords();
+    }
+  });
+  $('records-select-all').addEventListener('change', (e) => {
+    const boxes = document.querySelectorAll('[data-row-check]');
+    state.records.selected.clear();
+    boxes.forEach((b) => {
+      b.checked = e.target.checked;
+      if (e.target.checked) state.records.selected.add(Number(b.dataset.rowCheck));
+    });
+    syncBulkButton();
+  });
+  $('btn-records-bulk-delete').addEventListener('click', bulkDeleteRecords);
+  $('btn-logout').addEventListener('click', logout);
+}
+
+async function extractRecords() {
+  const text = $('raw-text').value.trim();
+  const channel = document.querySelector('input[name="channel"]:checked').value;
+  const statusEl = $('extract-status');
+  const btn = $('btn-extract');
+
+  if (!text) {
+    setStatus(statusEl, '请先粘贴一段文本', 'error');
+    return;
+  }
+  if (!state.aiConfigured) {
+    setStatus(statusEl, 'AI 服务未配置，请联系管理员', 'error');
+    return;
+  }
+
+  btn.disabled = true;
+  setStatus(statusEl, 'AI 正在抽取结构化数据…');
+
+  try {
+    const data = await api('/api/extract/text', {
+      method: 'POST',
+      body: JSON.stringify({ text, channel }),
+    });
+    state.pendingRecords = data.records;
+    if (!data.records.length) {
+      $('extract-results').innerHTML = '<div class="empty-state">未识别到有效招聘信息，试试换一段文本</div>';
+      setStatus(statusEl, '未抽取到数据', 'error');
+      return;
+    }
+    renderRecordsEditor(data.records);
+    $('btn-save').disabled = false;
+    setStatus(statusEl, `成功抽取 ${data.records.length} 条，确认后保存`, 'ok');
+  } catch (err) {
+    setStatus(statusEl, '错误：' + err.message, 'error');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function renderRecordsEditor(records) {
+  const stageOptions = (current) =>
+    STAGE_ORDER.map((s) => `<option value="${s}"${s === current ? ' selected' : ''}>${s}</option>`).join('');
+
+  $('extract-results').innerHTML = records.map((r, idx) => `
+    <div class="result-item" data-idx="${idx}">
+      <div class="result-head">
+        <input class="input sm" data-field="candidate_name" value="${escapeHtml(r.candidate_name)}" />
+        <input class="input sm" data-field="position" value="${escapeHtml(r.position)}" />
+        <select class="input sm" data-field="stage">${stageOptions(r.stage)}</select>
+      </div>
+      <div class="result-body">
+        <label>负责人 <input class="input sm" data-field="interviewer" value="${escapeHtml(r.interviewer || '')}" /></label>
+        <label>下一步 <input class="input" data-field="next_action" value="${escapeHtml(r.next_action || '')}" /></label>
+      </div>
+      <div class="rraw">${escapeHtml(r.raw_text || '')}</div>
+    </div>`).join('');
+}
+
+function collectPendingRecords() {
+  const items = [];
+  document.querySelectorAll('#extract-results .result-item').forEach((node) => {
+    const idx = Number(node.dataset.idx);
+    const base = state.pendingRecords[idx] || {};
+    const record = { ...base, channel: base.channel };
+    node.querySelectorAll('[data-field]').forEach((el) => {
+      record[el.dataset.field] = el.value.trim();
+    });
+    items.push(record);
+  });
+  return items;
+}
+
+async function saveRecords() {
+  const statusEl = $('extract-status');
+  const records = collectPendingRecords();
+  if (!records.length) return;
+
+  // 幂等键：本次确认对应一次唯一提交，重复点击不会写两遍
+  const idempotencyKey = `ui-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+  try {
+    const data = await api('/api/records', {
+      method: 'POST',
+      body: JSON.stringify({ records, idempotencyKey }),
+    });
+    const skipped = data.skipped || 0;
+    setStatus(
+      statusEl,
+      skipped ? `已写入 ${data.inserted} 条，${skipped} 条识别为重复未重复入库` : `已写入 ${data.inserted} 条`,
+      'ok',
+    );
+    toast('已保存到记录库');
+    state.pendingRecords = [];
+    $('btn-save').disabled = true;
+    $('extract-results').innerHTML = '<div class="empty-state">已保存，可继续粘贴下一段</div>';
+    loadRecords();
+  } catch (err) {
+    setStatus(statusEl, '错误：' + err.message, 'error');
+  }
+}
+
+async function loadRecords() {
+  const params = new URLSearchParams({
+    page: state.records.page,
+    pageSize: 20,
+    sort: $('records-sort').value,
+  });
+  const q = $('records-q').value.trim();
+  const stage = $('records-stage').value;
+  if (q) params.set('q', q);
+  if (stage) params.set('stage', stage);
+
+  const tbody = $('records-table').querySelector('tbody');
+  tbody.innerHTML = '<tr><td colspan="9" class="loading">加载中…</td></tr>';
+  state.records.selected.clear();
+  syncBulkButton();
+
+  try {
+    const data = await api(`/api/records?${params}`);
+    if (!data.records.length) {
+      tbody.innerHTML = '<tr><td colspan="9" class="empty-state">暂无数据</td></tr>';
+    } else {
+      tbody.innerHTML = data.records.map((r) => `
+        <tr>
+          <td><input type="checkbox" data-row-check="${r.id}" /></td>
+          <td>${escapeHtml(r.candidateName)}</td>
+          <td>${escapeHtml(r.position)}</td>
+          <td>${stageBadge(r.stage)}</td>
+          <td>${escapeHtml(r.interviewer)}</td>
+          <td>${escapeHtml(r.nextAction)}</td>
+          <td>${escapeHtml(r.channel)}</td>
+          <td>${fmtTime(r.updatedAt)}</td>
+          <td><button class="btn-danger small" data-del-record="${r.id}">删除</button></td>
+        </tr>`).join('');
+    }
+    renderPager('records-pager', data.pagination, (page) => {
+      state.records.page = page;
+      loadRecords();
+    });
+  } catch (err) {
+    tbody.innerHTML = `<tr><td colspan="9" class="status error">加载失败：${escapeHtml(err.message)}</td></tr>`;
+  }
+}
+
+function syncBulkButton() {
+  $('btn-records-bulk-delete').disabled = state.records.selected.size === 0;
+  $('btn-records-bulk-delete').textContent = state.records.selected.size
+    ? `删除所选（${state.records.selected.size}）`
+    : '删除所选';
+}
+
+async function bulkDeleteRecords() {
+  const ids = Array.from(state.records.selected);
+  if (!ids.length) return;
+  if (!window.confirm(`确认删除选中的 ${ids.length} 条记录？删除后不可在界面恢复。`)) return;
+
+  try {
+    const data = await api('/api/records/bulk-delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    });
+    toast(`已删除 ${data.deleted} 条`);
+    loadRecords();
+  } catch (err) {
+    toast('删除失败：' + err.message, 'error');
+  }
+}
+
+// 表格里的事件委托：删除按钮是动态生成的
+document.addEventListener('click', async (event) => {
+  const recordBtn = event.target.closest('[data-del-record]');
+  if (recordBtn) {
+    const id = recordBtn.dataset.delRecord;
+    if (!window.confirm('确认删除这条招聘记录？')) return;
+    try {
+      await api(`/api/records/${id}`, { method: 'DELETE' });
+      toast('已删除');
+      loadRecords();
+    } catch (err) {
+      toast('删除失败：' + err.message, 'error');
+    }
+    return;
+  }
+
+  const resumeBtn = event.target.closest('[data-del-resume]');
+  if (resumeBtn) {
+    const id = resumeBtn.dataset.delResume;
+    if (!window.confirm('确认删除这份简历？')) return;
+    try {
+      await api(`/api/resumes/${id}`, { method: 'DELETE' });
+      toast('已删除');
+      loadResumeList();
+    } catch (err) {
+      toast('删除失败：' + err.message, 'error');
+    }
   }
 });
 
-async function loadResumeList() {
-  const res = await fetch('/api/resumes');
-  const data = await res.json();
-  const resumes = data.resumes || [];
-  const tbody = document.querySelector('#resume-table tbody');
-  if (resumes.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="11" class="empty-state">还没有保存过简历，去左侧上传一份试试</td></tr>`;
-  } else {
-    tbody.innerHTML = resumes.map((r) => `
-      <tr>
-        <td>${escapeHtml(r.name)}</td>
-        <td>${escapeHtml(r.gender || '-')}</td>
-        <td>${escapeHtml(r.age_or_birth || '-')}</td>
-        <td>${escapeHtml(r.phone || '-')}</td>
-        <td>${escapeHtml(r.education || '-')}</td>
-        <td>${escapeHtml(r.school || '-')}</td>
-        <td>${escapeHtml(r.major || '-')}</td>
-        <td>${escapeHtml(r.position_applied || '-')}</td>
-        <td class="ellipsis" title="${escapeHtml(r.skills || '')}">${escapeHtml(r.skills || '-')}</td>
-        <td>${formatTime(r.upload_time)}</td>
-        <td><button class="del-btn" data-id="${r.id}">删除</button></td>
-      </tr>
-    `).join('');
-  }
+document.addEventListener('change', (event) => {
+  const box = event.target.closest('[data-row-check]');
+  if (!box) return;
+  const id = Number(box.dataset.rowCheck);
+  if (box.checked) state.records.selected.add(id);
+  else state.records.selected.delete(id);
+  syncBulkButton();
+});
 
-  tbody.querySelectorAll('.del-btn').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      await fetch(`/api/resumes/${btn.dataset.id}`, { method: 'DELETE' });
-      loadResumeList();
-    });
+function renderPager(containerId, pagination, onGo) {
+  const el = $(containerId);
+  if (!pagination || pagination.pages <= 1) {
+    el.innerHTML = pagination ? `<span class="hint">共 ${pagination.total} 条</span>` : '';
+    return;
+  }
+  el.innerHTML = `
+    <span class="hint">共 ${pagination.total} 条 · 第 ${pagination.page}/${pagination.pages} 页</span>
+  `;
+  const prev = document.createElement('button');
+  prev.className = 'btn-ghost small';
+  prev.textContent = '上一页';
+  prev.disabled = pagination.page <= 1;
+  prev.addEventListener('click', () => onGo(pagination.page - 1));
+
+  const next = document.createElement('button');
+  next.className = 'btn-ghost small';
+  next.textContent = '下一页';
+  next.disabled = pagination.page >= pagination.pages;
+  next.addEventListener('click', () => onGo(pagination.page + 1));
+
+  el.appendChild(prev);
+  el.appendChild(next);
+}
+
+// ---------------- 看板 ----------------
+
+function bindDashboard() {
+  $('btn-dash-refresh').addEventListener('click', () => loadDashboard());
+  $('dash-range').addEventListener('change', () => loadDashboard());
+}
+
+async function loadDashboard() {
+  const days = $('dash-range').value;
+  try {
+    const data = await api(`/api/dashboard?days=${days}`);
+    renderOverview(data);
+    renderCharts(data);
+    const activity = await api('/api/dashboard/activity');
+    renderActivity(activity.activity);
+  } catch (err) {
+    toast('看板加载失败：' + err.message, 'error');
+  }
+}
+
+function renderOverview(data) {
+  const o = data.overview;
+  $('dash-stats-overview').innerHTML = `
+    <div class="stat-box"><div class="val">${o.records}</div><div class="label">招聘记录（近 ${data.range.days} 天）</div></div>
+    <div class="stat-box"><div class="val">${o.resumes}</div><div class="label">简历库总数</div></div>
+    <div class="stat-box"><div class="val">${o.aiCallsToday}</div><div class="label">今日 AI 调用</div></div>
+    <div class="stat-box"><div class="val">${o.aiFailedInRange}</div><div class="label">区间内 AI 失败次数</div></div>`;
+
+  $('dash-stats-resumes').innerHTML = `
+    <div class="stat-box"><div class="val">${data.overview.resumes}</div><div class="label">在库简历</div></div>
+    <div class="stat-box"><div class="val">${data.resumes.byEducation.length}</div><div class="label">学历层次数</div></div>
+    <div class="stat-box"><div class="val">${data.resumes.byPosition.length}</div><div class="label">意向岗位数</div></div>`;
+}
+
+function destroyChart(key) {
+  if (state.charts[key]) {
+    state.charts[key].destroy();
+    state.charts[key] = null;
+  }
+}
+
+function renderCharts(data) {
+  if (typeof Chart === 'undefined') return;
+
+  const palette = ['#2563eb', '#0ea5e9', '#14b8a6', '#f59e0b', '#ef4444', '#8b5cf6', '#64748b', '#22c55e'];
+
+  destroyChart('funnel');
+  state.charts.funnel = new Chart($('funnel-chart'), {
+    type: 'bar',
+    data: {
+      labels: data.records.funnel.map((f) => f.stage),
+      datasets: [{ label: '人数', data: data.records.funnel.map((f) => f.count), backgroundColor: palette[0] }],
+    },
+    options: { indexAxis: 'y', plugins: { legend: { display: false } }, scales: { x: { beginAtZero: true } } },
+  });
+
+  destroyChart('position');
+  state.charts.position = new Chart($('position-chart'), {
+    type: 'doughnut',
+    data: {
+      labels: data.records.byPosition.map((p) => p.position),
+      datasets: [{ data: data.records.byPosition.map((p) => p.c), backgroundColor: palette }],
+    },
+    options: { plugins: { legend: { position: 'bottom' } } },
+  });
+
+  destroyChart('edu');
+  state.charts.edu = new Chart($('edu-chart'), {
+    type: 'bar',
+    data: {
+      labels: data.resumes.byEducation.map((e) => e.education),
+      datasets: [{ label: '人数', data: data.resumes.byEducation.map((e) => e.c), backgroundColor: palette[2] }],
+    },
+    options: { plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true } } },
+  });
+
+  destroyChart('resumePosition');
+  state.charts.resumePosition = new Chart($('resume-position-chart'), {
+    type: 'doughnut',
+    data: {
+      labels: data.resumes.byPosition.map((p) => p.position_applied),
+      datasets: [{ data: data.resumes.byPosition.map((p) => p.c), backgroundColor: palette }],
+    },
+    options: { plugins: { legend: { position: 'bottom' } } },
   });
 }
 
-// ---- 清空 demo 数据 ----
-// 这是一个所有访客共享同一份数据的单实例 demo，没有账号/团队隔离，任何人做的测试都会留在这里，
-// 被下一个打开这个链接的人看到。正式把链接发出去之前，点这个按钮清空掉自己测试时产生的数据。
-document.getElementById('btn-reset-demo').addEventListener('click', async () => {
-  if (!confirm('确定要清空全部招聘记录库和简历库数据吗？此操作不可恢复。')) return;
-  try {
-    const res = await fetch('/api/reset', { method: 'POST' });
-    if (!res.ok) throw new Error('清空失败');
-    alert('已清空全部 demo 数据');
-    loadDashboard();
-  } catch (err) {
-    alert('错误：' + err.message);
+function renderActivity(rows) {
+  const tbody = $('activity-table').querySelector('tbody');
+  if (!rows.length) {
+    tbody.innerHTML = '<tr><td colspan="4" class="empty-state">暂无操作记录</td></tr>';
+    return;
   }
-});
+  tbody.innerHTML = rows.map((r) => `
+    <tr>
+      <td>${fmtTime(r.createdAt)}</td>
+      <td>${escapeHtml(r.action)}</td>
+      <td>${escapeHtml(r.targetType)}${r.targetId ? ` #${escapeHtml(r.targetId)}` : ''}</td>
+      <td>${escapeHtml(r.detail)}</td>
+    </tr>`).join('');
+}
 
-// ---- 初始加载：简历解析是默认打开的 Tab，进页面就把简历库加载出来 ----
-loadResumeList();
+// ---------------- 设置 ----------------
+
+function bindSettings() {
+  $('btn-change-password').addEventListener('click', changePassword);
+  $('btn-add-user').addEventListener('click', addUser);
+}
+
+async function changePassword() {
+  const statusEl = $('password-status');
+  const currentPassword = $('cur-password').value;
+  const newPassword = $('new-password').value;
+  if (!currentPassword || !newPassword) {
+    setStatus(statusEl, '请填写当前口令与新口令', 'error');
+    return;
+  }
+  try {
+    const data = await api('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newPassword }),
+    });
+    $('cur-password').value = '';
+    $('new-password').value = '';
+    setStatus(statusEl, data.message || '已更新', 'ok');
+  } catch (err) {
+    setStatus(statusEl, '错误：' + err.message, 'error');
+  }
+}
+
+async function loadUsers() {
+  const tbody = $('users-table').querySelector('tbody');
+  try {
+    const data = await api('/api/auth/users');
+    tbody.innerHTML = data.users.map((u) => `
+      <tr>
+        <td>${escapeHtml(u.email)}</td>
+        <td>${escapeHtml(u.name)}</td>
+        <td>${escapeHtml(roleLabel(u.role))}</td>
+        <td>${fmtTime(u.last_login_at)}</td>
+      </tr>`).join('');
+  } catch (err) {
+    tbody.innerHTML = `<tr><td colspan="4" class="status error">加载失败：${escapeHtml(err.message)}</td></tr>`;
+  }
+}
+
+async function addUser() {
+  const statusEl = $('add-user-status');
+  try {
+    await api('/api/auth/users', {
+      method: 'POST',
+      body: JSON.stringify({
+        email: $('new-user-email').value.trim(),
+        name: $('new-user-name').value.trim(),
+        password: $('new-user-password').value,
+        role: $('new-user-role').value,
+      }),
+    });
+    setStatus(statusEl, '成员已创建', 'ok');
+    $('new-user-email').value = '';
+    $('new-user-name').value = '';
+    $('new-user-password').value = '';
+    loadUsers();
+  } catch (err) {
+    setStatus(statusEl, '错误：' + err.message, 'error');
+  }
+}
+
+async function logout() {
+  try {
+    await api('/api/auth/logout', { method: 'POST' });
+  } catch (_) {
+    /* 忽略：本地状态无论如何都要清掉 */
+  }
+  window.location.replace('/login.html');
+}
+
+document.addEventListener('DOMContentLoaded', init);
